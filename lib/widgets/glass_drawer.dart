@@ -34,6 +34,7 @@ class GlassDrawer extends StatelessWidget {
     this.onELearning,
     this.onProfile,
     this.onFindFriends,
+    this.onReels,
     this.onNotifications,
     this.onPrivacy,
     this.onSettings,
@@ -52,6 +53,7 @@ class GlassDrawer extends StatelessWidget {
   final VoidCallback? onELearning;
   final VoidCallback? onProfile;
   final VoidCallback? onFindFriends;
+  final VoidCallback? onReels;
   final VoidCallback? onNotifications;
   final VoidCallback? onPrivacy;
   final VoidCallback? onSettings;
@@ -81,6 +83,11 @@ class GlassDrawer extends StatelessWidget {
       icon: Icons.person_search_rounded,
       label: 'Find friends',
       onTap: onFindFriends,
+    ),
+    GlassDrawerItem(
+      icon: Icons.video_collection_outlined,
+      label: 'Reels',
+      onTap: onReels,
     ),
     GlassDrawerItem(
       icon: Icons.verified_rounded,

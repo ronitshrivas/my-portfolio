@@ -15,6 +15,7 @@ import 'services/notification_poller.dart';
 import 'package:innovator/elearning/presentation/pages/elearning_page.dart';
 import 'login_page.dart';
 import 'notifications_page.dart';
+import 'widgets/reels_page.dart';
 import 'post_page.dart';
 import 'privacy_policy_page.dart';
 import 'settings_page.dart';
@@ -487,6 +488,11 @@ class _DashboardPageState extends ConsumerState<DashboardPage>
         onFindFriends: () {
           Navigator.of(context).push(
             MaterialPageRoute<void>(builder: (_) => const FindFriendsPage()),
+          );
+        },
+        onReels: () {
+          Navigator.of(context).push(
+            MaterialPageRoute<void>(builder: (_) => const ReelsPage()),
           );
         },
         onGetVerified: () {

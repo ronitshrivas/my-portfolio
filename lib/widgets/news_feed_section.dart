@@ -27,9 +27,42 @@ import 'cached_feed_image.dart';
 import 'fast_glass.dart';
 import 'feed_video_player.dart';
 import 'liquid_pressable.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:innovator/innovator/providers/innovator_providers.dart';
+import 'package:innovator/innovator/data/sources/story_api.dart';
+import 'stories_tray.dart';
 
 const _ink = BrandColors.ink;
 const _likeRed = Color(0xFFE0245E);
+
+/// LinkedIn-style reaction set used across the feed: picker, the user's own
+/// reaction glyph, and the per-type breakdown. Order here is the display order.
+const kReactionChoices = <({String type, String emoji, String label})>[
+  (type: 'like', emoji: '👍', label: 'Like'),
+  (type: 'love', emoji: '❤️', label: 'Love'),
+  (type: 'celebrate', emoji: '🎉', label: 'Celebrate'),
+  (type: 'support', emoji: '🙌', label: 'Support'),
+  (type: 'insightful', emoji: '💡', label: 'Insightful'),
+  (type: 'funny', emoji: '😂', label: 'Funny'),
+];
+
+/// Emoji for a reaction type (falls back to the Like glyph for unknown/legacy
+/// types such as old 'haha'/'wow' rows still in the DB).
+String reactionEmoji(String type) {
+  for (final r in kReactionChoices) {
+    if (r.type == type) return r.emoji;
+  }
+  return '👍';
+}
+
+/// Human label for a reaction type (legacy/unknown -> capitalised type).
+String reactionLabel(String type) {
+  for (final r in kReactionChoices) {
+    if (r.type == type) return r.label;
+  }
+  return type.isEmpty ? 'Like' : '${type[0].toUpperCase()}${type.substring(1)}';
+}
 const _repostGreen = Color(0xFF17A275);
 const _mediaMinRatio = 0.9;
 const _mediaMaxRatio = 1.91;
@@ -285,9 +318,11 @@ class _NewsFeedSectionState extends State<NewsFeedSection> {
     // One screen of look-ahead keeps scrolling smooth without building a huge
     // number of offscreen cards each frame.
     final cacheExtent = MediaQuery.sizeOf(context).height;
-    // A leading "posting…" card occupies index 0 while an upload is in flight.
+    // Index 0 is always the stories tray; a "posting…" card follows while an
+    // upload is in flight.
+    const storiesLeading = 1;
     final hasPending = widget.pendingPost != null;
-    final leading = hasPending ? 1 : 0;
+    final leading = storiesLeading + (hasPending ? 1 : 0);
     final baseCount = _posts.length + (_loadingMore ? 1 : 0);
     final itemCount = leading + (baseCount == 0 ? 1 : baseCount);
 
@@ -307,7 +342,15 @@ class _NewsFeedSectionState extends State<NewsFeedSection> {
             addRepaintBoundaries: true,
             addSemanticIndexes: false,
             itemBuilder: (context, rawIndex) {
-              if (hasPending && rawIndex == 0) {
+              if (rawIndex == 0) {
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: StoriesTray(
+                    onCreate: () => _createStoryFromGallery(context),
+                  ),
+                );
+              }
+              if (hasPending && rawIndex == 1) {
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 12),
                   child: _PostingCard(
@@ -378,6 +421,44 @@ class _NewsFeedSectionState extends State<NewsFeedSection> {
         ],
       ),
     );
+  }
+
+  /// Picks an image from the gallery and publishes it as a 24h story, then
+  /// refreshes the stories tray. Uses image_picker (already a dependency).
+  Future<void> _createStoryFromGallery(BuildContext context) async {
+    try {
+      final picker = ImagePicker();
+      final picked = await picker.pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 85,
+        maxWidth: 1440,
+      );
+      if (picked == null) return;
+      final bytes = await picked.readAsBytes();
+
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      messenger?.showSnackBar(
+        const SnackBar(content: Text('Sharing your story…')),
+      );
+
+      await StoryApi().createStory(
+        bytes: bytes,
+        filename: picked.name,
+      );
+
+      if (!mounted) return;
+      // Refresh the tray through the provider container above this widget.
+      ProviderScope.containerOf(context, listen: false)
+          .invalidate(storyTrayProvider);
+      messenger?.showSnackBar(
+        const SnackBar(content: Text('Story shared.')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text('Could not share story: $e')),
+      );
+    }
   }
 }
 
@@ -566,15 +647,10 @@ class FeedCardState extends State<FeedCard> {
 
   FeedPostDto get post => widget.post;
 
-  /// The reaction palette (backend stores the type string as-is).
-  static const _reactionChoices = <({String type, String emoji})>[
-    (type: 'like', emoji: '👍'),
-    (type: 'love', emoji: '❤️'),
-    (type: 'haha', emoji: '😂'),
-    (type: 'wow', emoji: '😮'),
-    (type: 'sad', emoji: '😢'),
-    (type: 'angry', emoji: '😡'),
-  ];
+  /// The reaction palette (LinkedIn-style set; backend stores the type as-is).
+  /// Single source of truth, reused by the picker, the user's own glyph, and
+  /// the reaction breakdown. See also [kReactionChoices] for type->emoji/label.
+  static const _reactionChoices = kReactionChoices;
 
   /// The single reaction the current user chose, or null.
   String? get _myReaction =>
@@ -745,11 +821,28 @@ class FeedCardState extends State<FeedCard> {
     // Play the reaction sound when adding/changing a reaction (not on clear).
     if (!isSame) SoundPlayer.instance.reaction();
 
+    // Optimistically adjust the per-type breakdown so the top glyphs update
+    // instantly: remove the previous type (if any), add the new one (unless
+    // toggling the same type off).
+    final nextBreakdown = Map<String, int>.from(previous.reactionBreakdown);
+    if (current != null) {
+      final c = (nextBreakdown[current] ?? 1) - 1;
+      if (c > 0) {
+        nextBreakdown[current] = c;
+      } else {
+        nextBreakdown.remove(current);
+      }
+    }
+    if (!isSame) {
+      nextBreakdown[type] = (nextBreakdown[type] ?? 0) + 1;
+    }
+
     widget.onChanged(
       previous.copyWith(
         reactionsCount:
             (previous.reactionsCount + delta).clamp(0, 1 << 30).toInt(),
         currentUserReactions: next,
+        reactionBreakdown: nextBreakdown,
       ),
     );
     setState(() => _busy = true);
@@ -862,9 +955,23 @@ class FeedCardState extends State<FeedCard> {
 
         // Cap the pill to the screen width (minus a 12px gutter each side) so
         // it can never overflow, then float it just above the like button.
-        final capped = ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: screen.width - 24),
-          child: bar,
+        // Spring scale+fade entrance for a lively pop.
+        final capped = TweenAnimationBuilder<double>(
+          tween: Tween(begin: 0, end: 1),
+          duration: const Duration(milliseconds: 260),
+          curve: Curves.easeOutBack,
+          builder: (context, t, child) => Opacity(
+            opacity: t.clamp(0.0, 1.0),
+            child: Transform.scale(
+              scale: 0.6 + 0.4 * t,
+              alignment: Alignment.bottomLeft,
+              child: child,
+            ),
+          ),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: screen.width - 24),
+            child: bar,
+          ),
         );
         if (anchor == null) {
           return Center(child: capped);
@@ -932,6 +1039,9 @@ class FeedCardState extends State<FeedCard> {
       builder: (_) => _LikesSheet(post: post),
     );
   }
+
+  /// Reaction summary row tap -> same list as _openLikes (now emoji-aware).
+  void _openReactionsSheet() => _openLikes();
 
   void _openReposts() {
     HapticFeedback.selectionClick();
@@ -1080,6 +1190,17 @@ class FeedCardState extends State<FeedCard> {
           if (post.media.isNotEmpty) ...[
             const SizedBox(height: 12),
             _MediaCollage(items: post.media),
+          ],
+          if (post.reactionBreakdown.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: _ReactionSummary(
+                breakdown: post.reactionBreakdown,
+                total: post.reactionsCount,
+                onTap: _openReactionsSheet,
+              ),
+            ),
           ],
           const SizedBox(height: 4),
           Padding(
@@ -2609,7 +2730,7 @@ class _LikesSheetState extends State<_LikesSheet> {
                   children: [
                     Expanded(
                       child: Text(
-                        '${_reactions.isNotEmpty ? _reactions.length : widget.post.reactionsCount} likes',
+                        '${_reactions.isNotEmpty ? _reactions.length : widget.post.reactionsCount} reactions',
                         style: const TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.w800,
@@ -2659,10 +2780,9 @@ class _LikesSheetState extends State<_LikesSheet> {
                                       ),
                                     ),
                                   ),
-                                  Icon(
-                                    Icons.favorite_rounded,
-                                    size: 18,
-                                    color: _likeRed.withValues(alpha: .8),
+                                  Text(
+                                    reactionEmoji(r.type ?? 'like'),
+                                    style: const TextStyle(fontSize: 18),
                                   ),
                                 ],
                               ),
@@ -3896,6 +4016,82 @@ class _MediaSectionState extends State<_MediaSection> {
   }
 }
 
+/// Compact reaction summary: the top reaction emojis (most common first) plus
+/// the total count, tappable to open the reactors list. Mirrors the LinkedIn /
+/// Facebook "who reacted" affordance. Uses the brand palette only.
+class _ReactionSummary extends StatelessWidget {
+  const _ReactionSummary({
+    required this.breakdown,
+    required this.total,
+    required this.onTap,
+  });
+
+  final Map<String, int> breakdown;
+  final int total;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    // Top 3 types by count, in descending order.
+    final sorted = breakdown.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    final top = sorted.take(3).toList();
+    if (top.isEmpty) return const SizedBox.shrink();
+
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: Row(
+        children: [
+          // Overlapping emoji chips.
+          SizedBox(
+            height: 22,
+            width: 22.0 + (top.length - 1) * 15,
+            child: Stack(
+              children: [
+                for (var i = 0; i < top.length; i++)
+                  Positioned(
+                    left: i * 15.0,
+                    child: Container(
+                      width: 22,
+                      height: 22,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: BrandColors.canvas,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: BrandColors.canvas, width: 1.5),
+                        boxShadow: [
+                          BoxShadow(
+                            color: BrandColors.secondarySurface
+                                .withValues(alpha: .10),
+                            blurRadius: 3,
+                          ),
+                        ],
+                      ),
+                      child: Text(
+                        reactionEmoji(top[i].key),
+                        style: const TextStyle(fontSize: 13),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            '$total',
+            style: TextStyle(
+              fontFamily: 'Inter',
+              fontSize: 12.5,
+              color: BrandColors.ink.withValues(alpha: .6),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _ActionButton extends StatelessWidget {
   const _ActionButton({
     required this.icon,
@@ -3946,10 +4142,27 @@ class _ActionButton extends StatelessWidget {
                     scale: active ? 1.18 : 1,
                     duration: const Duration(milliseconds: 260),
                     curve: Curves.easeOutBack,
-                    child:
-                        emoji.isNotEmpty
-                            ? Text(emoji, style: const TextStyle(fontSize: 17))
-                            : Icon(icon, size: 18, color: color),
+                    // Keyed by the glyph so switching reaction type (e.g.
+                    // love -> funny) re-triggers a pop, not just on/off.
+                    child: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 220),
+                      transitionBuilder: (child, anim) => ScaleTransition(
+                        scale: anim,
+                        child: FadeTransition(opacity: anim, child: child),
+                      ),
+                      child: emoji.isNotEmpty
+                          ? Text(
+                              emoji,
+                              key: ValueKey('emoji-$emoji'),
+                              style: const TextStyle(fontSize: 17),
+                            )
+                          : Icon(
+                              icon,
+                              key: ValueKey('icon-${icon.codePoint}'),
+                              size: 18,
+                              color: color,
+                            ),
+                    ),
                   ),
                   const SizedBox(width: 6),
                   Text(label),

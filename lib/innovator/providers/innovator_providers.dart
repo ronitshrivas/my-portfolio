@@ -9,6 +9,7 @@ import 'package:innovator/innovator/data/sources/chat_api.dart';
 import 'package:innovator/innovator/data/sources/feed_api.dart';
 import 'package:innovator/innovator/data/sources/profile_api.dart';
 import 'package:innovator/innovator/data/sources/search_api.dart';
+import 'package:innovator/innovator/data/sources/story_api.dart';
 import 'package:innovator/innovator/data/models/profile_models.dart';
 import 'package:innovator/innovator/data/models/search_models.dart';
 
@@ -20,6 +21,7 @@ final profileApiProvider = Provider<ProfileApi>((_) => ProfileApi());
 final chatApiProvider = Provider<ChatApi>((_) => ChatApi());
 final searchApiProvider = Provider<SearchApi>((_) => SearchApi());
 final authApiProvider = Provider<AuthApi>((_) => AuthApi());
+final storyApiProvider = Provider<StoryApi>((_) => StoryApi());
 
 /// Hive box for the Innovator feature (feed/profile snapshots for instant load).
 final innovatorCacheProvider = FutureProvider<HiveCache>(

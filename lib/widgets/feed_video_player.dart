@@ -8,6 +8,12 @@ import 'package:visibility_detector/visibility_detector.dart';
 import '../services/media_cache.dart';
 import 'cached_feed_image.dart';
 
+/// True when the URL points at an HLS playlist (ignoring any query string).
+bool _isHlsUrl(String url) {
+  final path = url.toLowerCase().split('?').first;
+  return path.endsWith('.m3u8');
+}
+
 /// Fast feed / lightbox video — streams immediately, poster while buffering.
 class FeedVideoPlayer extends StatefulWidget {
   const FeedVideoPlayer({
@@ -147,6 +153,9 @@ class _FeedVideoPlayerState extends State<FeedVideoPlayer> {
         // Stream — do not download the whole file into cache first.
         controller = VideoPlayerController.networkUrl(
           uri,
+          // Hint HLS so ExoPlayer/AVPlayer use the HLS pipeline for .m3u8
+          // playlists; leave null for progressive files (mp4, etc.).
+          formatHint: _isHlsUrl(raw) ? VideoFormat.hls : null,
           httpHeaders: {
             'Connection': 'keep-alive',
             ...InnovatorMediaCache.authHeaders(raw),

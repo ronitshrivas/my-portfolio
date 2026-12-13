@@ -5,12 +5,30 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:innovator/innovator/data/sources/fcm_token_api.dart';
 
-/// Background isolate handler. Must be a top-level function annotated with
-/// `vm:entry-point` so it survives tree-shaking and runs when the app is dead.
+/// Base URL of the chat service. Kept as a bare constant (not ApiConfig) so the
+/// background notification-action isolate can use it without importing the app's
+/// config graph. Must match ApiConfig.chatBaseUrl.
+const String _kChatBaseUrl = 'http://36.253.137.34:8014';
+
+/// SharedPreferences key the app stores the access token under (see AuthSession).
+const String _kAccessTokenKey = 'auth_access_token';
+
+/// Notification action ids.
+const String _kReplyActionId = 'INNOVATOR_REPLY';
+const String _kMarkReadActionId = 'INNOVATOR_MARK_READ';
+
+/// Key of the text the user types into the Reply action's input box.
+const String _kReplyInputKey = 'reply_text';
+
+/// Background isolate handler for incoming FCM messages. Must be a top-level
+/// function annotated with `vm:entry-point` so it survives tree-shaking and runs
+/// when the app is dead.
 @pragma('vm:entry-point')
 Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   // The backend sends data-only messages, so the system tray no longer shows
@@ -18,8 +36,18 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   await PushService.instance.showFromMessage(message);
 }
 
+/// Background isolate handler for notification ACTION taps (Reply / Mark-as-read)
+/// when the app is not in the foreground. Runs in its own isolate with no access
+/// to app singletons, so it does everything self-contained: reads the token from
+/// SharedPreferences and calls the chat API directly over http.
+@pragma('vm:entry-point')
+Future<void> notificationTapBackground(NotificationResponse response) async {
+  await PushService.handleActionResponse(response);
+}
+
 /// End-to-end push notifications: FCM registration, foreground display through
-/// flutter_local_notifications, and tap deep-linking.
+/// flutter_local_notifications, chat-style MessagingStyle with the sender's
+/// avatar, inline Reply + Mark-as-read actions, and tap deep-linking.
 class PushService {
   PushService._();
   static final PushService instance = PushService._();
@@ -61,14 +89,10 @@ class PushService {
     );
     await _local.initialize(
       const InitializationSettings(android: androidInit, iOS: iosInit),
-      onDidReceiveNotificationResponse: (response) {
-        final payload = response.payload;
-        if (payload == null || payload.isEmpty) return;
-        try {
-          final data = Map<String, dynamic>.from(jsonDecode(payload) as Map);
-          handleTap(data);
-        } catch (_) {}
-      },
+      onDidReceiveNotificationResponse: _onForegroundResponse,
+      // Reply / Mark-as-read taps while the app is backgrounded or killed land
+      // in this top-level handler, running in a dedicated isolate.
+      onDidReceiveBackgroundNotificationResponse: notificationTapBackground,
     );
 
     final androidPlugin =
@@ -96,6 +120,24 @@ class PushService {
       ),
     );
     _localReady = true;
+  }
+
+  /// Foreground tap/action handler. Chat actions (reply / mark-read) are handled
+  /// the same way as in the background so behaviour is identical whether the app
+  /// is open or not; a plain body tap deep-links.
+  void _onForegroundResponse(NotificationResponse response) {
+    if (response.actionId == _kReplyActionId ||
+        response.actionId == _kMarkReadActionId) {
+      // Fire and forget; don't block the UI thread on the network call.
+      handleActionResponse(response);
+      return;
+    }
+    final payload = response.payload;
+    if (payload == null || payload.isEmpty) return;
+    try {
+      final data = Map<String, dynamic>.from(jsonDecode(payload) as Map);
+      instance.handleTap(data);
+    } catch (_) {}
   }
 
   bool _listenersAttached = false;
@@ -247,6 +289,9 @@ class PushService {
   /// Shows a heads-up local notification. Reused by the FCM foreground path and
   /// the notification poller. [id] lets callers avoid duplicate notifications
   /// (e.g. the same server notification id); defaults to a time-based id.
+  ///
+  /// Message-type pushes get the richer chat treatment: the sender's avatar as
+  /// the large icon, a MessagingStyle layout, and Reply + Mark-as-read actions.
   Future<void> showLocal({
     required String title,
     required String body,
@@ -255,26 +300,43 @@ class PushService {
   }) async {
     await initLocalNotifications();
     final notifId = id ?? DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    debugPrint('[Push] showing local notification — title="$title" body="$body"');
+    final isMessage = data['type']?.toString() == 'message';
+    debugPrint('[Push] showing local notification — title="$title" body="$body"'
+        ' (message=$isMessage)');
+
     try {
+      // Fetch the sender's avatar (if any) as a local file so Android can draw
+      // it as the large icon / MessagingStyle person icon. A URL can't be used
+      // directly; failure just falls back to the app icon.
+      final avatarUrl = data['sender_avatar']?.toString();
+      final avatarPath = await _downloadAvatar(avatarUrl);
+
+      final androidDetails = isMessage
+          ? _buildMessageAndroidDetails(title, body, avatarPath)
+          : AndroidNotificationDetails(
+              _channelId,
+              _channelName,
+              channelDescription: 'Likes, comments, follows and messages',
+              importance: Importance.max,
+              priority: Priority.high,
+              // Bare resource name — flutter_local_notifications resolves this
+              // against res/; the '@mipmap/' prefix makes show() fail silently.
+              icon: 'ic_launcher',
+              ticker: title,
+              visibility: NotificationVisibility.public,
+              largeIcon: avatarPath != null
+                  ? FilePathAndroidBitmap(avatarPath)
+                  : null,
+              styleInformation:
+                  BigTextStyleInformation(body, contentTitle: title),
+            );
+
       await _local.show(
         notifId,
         title,
         body,
         NotificationDetails(
-          android: AndroidNotificationDetails(
-            _channelId,
-            _channelName,
-            channelDescription: 'Likes, comments, follows and messages',
-            importance: Importance.max,
-            priority: Priority.high,
-            // Bare resource name — flutter_local_notifications resolves this
-            // against res/; the '@mipmap/' prefix makes show() fail silently.
-            icon: 'ic_launcher',
-            ticker: title,
-            visibility: NotificationVisibility.public,
-            styleInformation: BigTextStyleInformation(body, contentTitle: title),
-          ),
+          android: androidDetails,
           iOS: const DarwinNotificationDetails(
             presentAlert: true,
             presentBadge: true,
@@ -286,6 +348,162 @@ class PushService {
       debugPrint('[Push] _local.show() completed');
     } catch (e, st) {
       debugPrint('[Push] _local.show() FAILED: $e\n$st');
+    }
+  }
+
+  /// Builds a chat-style Android notification for a message: MessagingStyle with
+  /// the sender as a Person (shows their avatar), plus a Reply input box and a
+  /// Mark-as-read button.
+  AndroidNotificationDetails _buildMessageAndroidDetails(
+    String title,
+    String body,
+    String? avatarPath,
+  ) {
+    final person = Person(
+      name: title, // sender's display name
+      key: title,
+      icon: avatarPath != null ? BitmapFilePathAndroidIcon(avatarPath) : null,
+    );
+
+    final messagingStyle = MessagingStyleInformation(
+      person, // "me" / conversation owner; name shown is the sender's
+      conversationTitle: title,
+      groupConversation: false,
+      messages: [
+        Message(body, DateTime.now(), person),
+      ],
+    );
+
+    return AndroidNotificationDetails(
+      _channelId,
+      _channelName,
+      channelDescription: 'Likes, comments, follows and messages',
+      importance: Importance.max,
+      priority: Priority.high,
+      icon: 'ic_launcher',
+      ticker: title,
+      category: AndroidNotificationCategory.message,
+      visibility: NotificationVisibility.public,
+      largeIcon:
+          avatarPath != null ? FilePathAndroidBitmap(avatarPath) : null,
+      styleInformation: messagingStyle,
+      actions: <AndroidNotificationAction>[
+        const AndroidNotificationAction(
+          _kReplyActionId,
+          'Reply',
+          // allowGeneratedReplies lets Android suggest smart replies too.
+          allowGeneratedReplies: true,
+          inputs: <AndroidNotificationActionInput>[
+            AndroidNotificationActionInput(
+              label: 'Message',
+            ),
+          ],
+          // Keep the notification around while the reply is sent in background.
+          showsUserInterface: false,
+          cancelNotification: false,
+        ),
+        const AndroidNotificationAction(
+          _kMarkReadActionId,
+          'Mark as read',
+          showsUserInterface: false,
+          cancelNotification: true,
+        ),
+      ],
+    );
+  }
+
+  /// Downloads [url] to a temp file and returns its path, or null on any failure
+  /// or when there is no URL. Safe to call from the background isolate.
+  Future<String?> _downloadAvatar(String? url) async {
+    if (url == null || url.trim().isEmpty) return null;
+    if (!url.startsWith('http')) return null;
+    try {
+      final resp = await http
+          .get(Uri.parse(url))
+          .timeout(const Duration(seconds: 6));
+      if (resp.statusCode != 200 || resp.bodyBytes.isEmpty) return null;
+
+      final dir = await getTemporaryDirectory();
+      // Stable file name per URL so we don't fill the temp dir with copies.
+      final name = 'notif_avatar_${url.hashCode}.img';
+      final file = File('${dir.path}/$name');
+      await file.writeAsBytes(resp.bodyBytes, flush: true);
+      return file.path;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Handles a Reply / Mark-as-read action tap. Self-contained so it works in
+  /// the background isolate: reads the access token from SharedPreferences and
+  /// the conversation id from the payload, then calls the chat API over http.
+  static Future<void> handleActionResponse(NotificationResponse response) async {
+    try {
+      final payload = response.payload;
+      if (payload == null || payload.isEmpty) return;
+      final data = Map<String, dynamic>.from(jsonDecode(payload) as Map);
+
+      // Message pushes carry the conversation id in related_post_id.
+      final conversationId = data['related_post_id']?.toString();
+      if (conversationId == null || conversationId.isEmpty) return;
+
+      final prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString(_kAccessTokenKey);
+      if (token == null || token.isEmpty) return; // not signed in
+
+      if (response.actionId == _kReplyActionId) {
+        final text = response.input?.trim();
+        if (text == null || text.isEmpty) return;
+        await _sendReply(conversationId, text, token);
+      } else if (response.actionId == _kMarkReadActionId) {
+        await _markRead(conversationId, token);
+      }
+    } catch (e) {
+      debugPrint('[Push] action handler failed: $e');
+    }
+  }
+
+  /// POST /api/chat/conversations/{id}/messages — sends a reply typed into the
+  /// notification's input box.
+  static Future<void> _sendReply(
+    String conversationId,
+    String text,
+    String token,
+  ) async {
+    try {
+      final uri = Uri.parse(
+          '$_kChatBaseUrl/api/chat/conversations/$conversationId/messages');
+      final resp = await http
+          .post(
+            uri,
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+            },
+            body: jsonEncode({
+              'content': text,
+              'message_type': 'text',
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
+      debugPrint('[Push] reply sent — status=${resp.statusCode}');
+    } catch (e) {
+      debugPrint('[Push] reply send failed: $e');
+    }
+  }
+
+  /// POST /api/chat/conversations/{id}/read — marks the conversation read.
+  static Future<void> _markRead(String conversationId, String token) async {
+    try {
+      final uri = Uri.parse(
+          '$_kChatBaseUrl/api/chat/conversations/$conversationId/read');
+      final resp = await http.post(
+        uri,
+        headers: {'Authorization': 'Bearer $token'},
+      ).timeout(const Duration(seconds: 15));
+      debugPrint('[Push] mark-read — status=${resp.statusCode}');
+    } catch (e) {
+      debugPrint('[Push] mark-read failed: $e');
     }
   }
 

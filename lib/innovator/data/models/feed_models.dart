@@ -50,12 +50,20 @@ class FeedMediaItem {
     required this.file,
     this.mediaType,
     this.thumbnail,
+    this.hlsFile,
   });
 
   final String id;
   final String file;
   final String? mediaType;
   final String? thumbnail;
+
+  /// Resolved HLS playlist URL for a video, when the backend has transcoded it.
+  final String? hlsFile;
+
+  /// Preferred playback URL: HLS when ready, otherwise the raw file.
+  String get playbackUrl =>
+      (hlsFile != null && hlsFile!.isNotEmpty) ? hlsFile! : file;
 
   bool get isVideo {
     final type = (mediaType ?? '').toLowerCase();
@@ -78,6 +86,9 @@ class FeedMediaItem {
           json['thumbnail'] != null
               ? resolveFeedMediaUrl(json['thumbnail'].toString())
               : null,
+      hlsFile: (json['hls_file'] ?? json['hlsFile']) != null
+          ? resolveFeedMediaUrl((json['hls_file'] ?? json['hlsFile']).toString())
+          : null,
     );
   }
 
@@ -86,6 +97,7 @@ class FeedMediaItem {
     'file': file,
     'media_type': mediaType,
     'thumbnail': thumbnail,
+    'hls_file': hlsFile,
   };
 }
 
@@ -128,6 +140,7 @@ class FeedPostDto {
     this.shareCount = 0,
     this.viewsCount = 0,
     this.currentUserReactions = const [],
+    this.reactionBreakdown = const {},
     this.isFollowed = false,
     this.followStatus = 'none',
     this.isVerified = false,
@@ -151,6 +164,11 @@ class FeedPostDto {
   final int shareCount;
   final int viewsCount;
   final List<String> currentUserReactions;
+
+  /// type -> count, e.g. {"like": 5, "love": 2}. Drives the top-reaction
+  /// glyphs and the per-type breakdown.
+  final Map<String, int> reactionBreakdown;
+
   final bool isFollowed;
 
   /// Follow state for private accounts: none | pending | accepted.
@@ -183,6 +201,7 @@ class FeedPostDto {
     int? shareCount,
     String? followStatus,
     List<String>? currentUserReactions,
+    Map<String, int>? reactionBreakdown,
     bool clearReaction = false,
     bool? isFollowed,
   }) {
@@ -205,6 +224,7 @@ class FeedPostDto {
           clearReaction
               ? const []
               : (currentUserReactions ?? this.currentUserReactions),
+      reactionBreakdown: reactionBreakdown ?? this.reactionBreakdown,
       isFollowed: isFollowed ?? this.isFollowed,
       followStatus: followStatus ?? this.followStatus,
       sharedPostId: sharedPostId,
@@ -230,6 +250,7 @@ class FeedPostDto {
     'share_count': shareCount,
     'views_count': viewsCount,
     'current_user_reaction': currentUserReactions,
+    'reaction_breakdown': reactionBreakdown,
     'is_followed': isFollowed,
     'shared_post': sharedPostId,
     if (sharedPost != null) 'shared_post_details': sharedPost!.toJson(),
@@ -288,6 +309,18 @@ class FeedPostDto {
           );
         }
         return currentUserReactions;
+      }(),
+      reactionBreakdown: () {
+        final raw = json['reaction_breakdown'];
+        if (raw is Map) {
+          final out = <String, int>{};
+          raw.forEach((k, v) {
+            final count = v is num ? v.toInt() : int.tryParse('$v') ?? 0;
+            if (count > 0) out[k.toString()] = count;
+          });
+          return out;
+        }
+        return <String, int>{};
       }(),
       isFollowed: json['is_followed'] == true,
       followStatus: () {
