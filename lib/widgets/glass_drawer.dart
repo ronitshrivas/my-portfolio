@@ -33,8 +33,10 @@ class GlassDrawer extends StatelessWidget {
     this.onShop,
     this.onELearning,
     this.onProfile,
+    this.onSwitchAccount,
     this.onFindFriends,
     this.onReels,
+    this.onEvents,
     this.onNotifications,
     this.onPrivacy,
     this.onSettings,
@@ -52,8 +54,10 @@ class GlassDrawer extends StatelessWidget {
   final VoidCallback? onShop;
   final VoidCallback? onELearning;
   final VoidCallback? onProfile;
+  final VoidCallback? onSwitchAccount;
   final VoidCallback? onFindFriends;
   final VoidCallback? onReels;
+  final VoidCallback? onEvents;
   final VoidCallback? onNotifications;
   final VoidCallback? onPrivacy;
   final VoidCallback? onSettings;
@@ -88,6 +92,11 @@ class GlassDrawer extends StatelessWidget {
       icon: Icons.video_collection_outlined,
       label: 'Reels',
       onTap: onReels,
+    ),
+    GlassDrawerItem(
+      icon: Icons.event_outlined,
+      label: 'Events',
+      onTap: onEvents,
     ),
     GlassDrawerItem(
       icon: Icons.verified_rounded,
@@ -165,10 +174,11 @@ class GlassDrawer extends StatelessWidget {
                         title: title,
                         avatarUrl: avatarUrl,
                         isVerified: isVerified,
-                        onTap:
-                            onProfile == null
+                        onTap: onSwitchAccount != null
+                            ? () => _closeThen(context, onSwitchAccount)
+                            : (onProfile == null
                                 ? null
-                                : () => _closeThen(context, onProfile),
+                                : () => _closeThen(context, onProfile)),
                       ),
                       Padding(
                         padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),

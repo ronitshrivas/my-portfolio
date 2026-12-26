@@ -10,6 +10,8 @@ import 'package:innovator/innovator/data/sources/feed_api.dart';
 import 'package:innovator/innovator/data/sources/profile_api.dart';
 import 'package:innovator/innovator/data/sources/search_api.dart';
 import 'package:innovator/innovator/data/sources/story_api.dart';
+import 'package:innovator/innovator/data/sources/events_api.dart';
+import 'package:innovator/innovator/data/models/event_models.dart';
 import 'package:innovator/innovator/data/models/profile_models.dart';
 import 'package:innovator/innovator/data/models/search_models.dart';
 
@@ -22,6 +24,25 @@ final chatApiProvider = Provider<ChatApi>((_) => ChatApi());
 final searchApiProvider = Provider<SearchApi>((_) => SearchApi());
 final authApiProvider = Provider<AuthApi>((_) => AuthApi());
 final storyApiProvider = Provider<StoryApi>((_) => StoryApi());
+final eventsApiProvider = Provider<EventsApi>((_) => EventsApi());
+
+/// Events list keyed by filter (all | upcoming | past | mine | going).
+final eventsProvider =
+    FutureProvider.family<List<EventDto>, String>((ref, filter) {
+  return ref.watch(eventsApiProvider).getEvents(filter: filter);
+});
+
+/// A single event by id (for the detail screen).
+final eventDetailProvider =
+    FutureProvider.family<EventDto?, String>((ref, id) {
+  return ref.watch(eventsApiProvider).getEvent(id);
+});
+
+/// Attendees of an event (for the attendee sheet).
+final eventParticipantsProvider =
+    FutureProvider.family<List<EventParticipantDto>, String>((ref, id) {
+  return ref.watch(eventsApiProvider).getParticipants(id);
+});
 
 /// Hive box for the Innovator feature (feed/profile snapshots for instant load).
 final innovatorCacheProvider = FutureProvider<HiveCache>(

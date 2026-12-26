@@ -17,7 +17,13 @@ import 'widgets/liquid_button.dart';
 const _ink = BrandColors.ink;
 
 class LoginPage extends StatefulWidget {
-  const LoginPage({super.key});
+  const LoginPage({super.key, this.addAccountMode = false});
+
+  /// When true, this login is being used to ADD another account while one
+  /// is already signed in. On success we pop with `true` instead of
+  /// replacing the navigator with a fresh dashboard, so the existing
+  /// dashboard can switch over to the newly-added (now active) account.
+  final bool addAccountMode;
 
   @override
   State<LoginPage> createState() => _LoginPageState();
@@ -46,9 +52,16 @@ class _LoginPageState extends State<LoginPage>
   bool _busy = false;
 
   Future<void> _enterDashboard() async {
+    if (!mounted) return;
+    // Add-account flow: the new account is already saved and active in
+    // AuthSession (AuthApi.login appended it), so just return to the
+    // existing dashboard, which switches its runtime over to it.
+    if (widget.addAccountMode) {
+      Navigator.of(context).pop(true);
+      return;
+    }
     final email = AuthSession.instance.email ??
         _emailController.text.trim().ifEmpty('demo@innovator.com');
-    if (!mounted) return;
     Navigator.of(context).pushReplacement(
       PageRouteBuilder(
         transitionDuration: const Duration(milliseconds: 450),

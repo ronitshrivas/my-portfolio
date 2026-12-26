@@ -27,7 +27,14 @@ _NotifKind _kindFromType(String? type) {
       return _NotifKind.like;
     case 'comment':
     case 'reply':
-      return _NotifKind.like; // comment/reply also open the related post
+    case 'mention':
+      return _NotifKind.like; // comment/reply/mention open the related post
+    case 'love':
+    case 'celebrate':
+    case 'support':
+    case 'insightful':
+    case 'funny':
+      return _NotifKind.like; // all reaction types open the related post
     case 'message':
     case 'chat':
       return _NotifKind.message;

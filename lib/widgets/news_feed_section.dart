@@ -20,6 +20,7 @@ import '../services/pending_post.dart';
 import '../services/sound_player.dart';
 import '../services/view_reporter.dart';
 import 'video_thumbnail_view.dart';
+import 'mention_text_field.dart';
 import 'package:innovator/innovator/data/sources/post_view_recorder.dart';
 import 'package:innovator/innovator/data/sources/profile_api.dart';
 import '../theme/brand_colors.dart';
@@ -1988,7 +1989,7 @@ class _CommentsSheetState extends State<_CommentsSheet> {
                     child: Row(
                       children: [
                         Expanded(
-                          child: TextField(
+                          child: MentionTextField(
                             controller: _controller,
                             decoration: InputDecoration(
                               hintText: 'Add a comment…',
@@ -2309,7 +2310,7 @@ class _CommentTileState extends State<_CommentTile> {
             child: Row(
               children: [
                 Expanded(
-                  child: TextField(
+                  child: MentionTextField(
                     controller: _replyController,
                     autofocus: true,
                     style: const TextStyle(color: _ink, fontSize: 13.5),
@@ -2595,7 +2596,7 @@ class _RepostThoughtSheetState extends State<_RepostThoughtSheet> {
                 ),
               ),
               const SizedBox(height: 12),
-              TextField(
+              MentionTextField(
                 controller: _controller,
                 autofocus: true,
                 maxLines: 4,

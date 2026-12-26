@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:innovator/innovator/data/sources/fcm_token_api.dart';
+import 'package:innovator/services/auth_session.dart';
 
 /// Base URL of the chat service. Kept as a bare constant (not ApiConfig) so the
 /// background notification-action isolate can use it without importing the app's
@@ -66,7 +67,20 @@ class PushService {
   // high-importance channel.
   static const _channelId = 'high_importance_channel';
   static const _channelName = 'High Importance Notifications';
-  static const _kFeedTokenId = 'fcm_feed_token_id';
+  // Base key for the Feed token-record id. It is namespaced per account
+  // (see [_feedTokenKey]) so switching accounts never deletes another
+  // account's server-side push registration.
+  static const _kFeedTokenIdBase = 'fcm_feed_token_id';
+
+  /// Per-account key for the stored Feed token-record id. Falls back to the
+  /// legacy un-namespaced key when there is no active user (shouldn't happen
+  /// after login, but keeps reads safe).
+  String _feedTokenKey() {
+    final uid = AuthSession.instance.userId;
+    return (uid == null || uid.isEmpty)
+        ? _kFeedTokenIdBase
+        : '${_kFeedTokenIdBase}_$uid';
+  }
 
   bool _localReady = false;
 
@@ -215,7 +229,8 @@ class PushService {
     final deviceName = _deviceName();
     try {
       final prefs = await SharedPreferences.getInstance();
-      final existingId = prefs.getString(_kFeedTokenId);
+      final key = _feedTokenKey();
+      final existingId = prefs.getString(key);
       if (existingId != null && existingId.isNotEmpty) {
         await _tokenApi.updateFeed(
           tokenId: existingId,
@@ -228,7 +243,7 @@ class PushService {
           deviceName: deviceName,
         );
         if (id != null && id.isNotEmpty) {
-          await prefs.setString(_kFeedTokenId, id);
+          await prefs.setString(key, id);
         }
       }
     } catch (_) {
@@ -243,13 +258,23 @@ class PushService {
   Future<void> unregister() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final id = prefs.getString(_kFeedTokenId);
+      final key = _feedTokenKey();
+      final id = prefs.getString(key);
       if (id != null && id.isNotEmpty) {
         await _tokenApi.deleteFeed(id);
       }
-      await prefs.remove(_kFeedTokenId);
+      await prefs.remove(key);
       await _messaging.deleteToken();
     } catch (_) {}
+  }
+
+  /// Registers push for the account that just became active, WITHOUT
+  /// deleting the device-level FCM token (other stored accounts still need
+  /// it). The server keeps one token record per (account, device); this
+  /// upserts the now-active account's record under its own namespaced key.
+  Future<void> registerForActiveAccount() async {
+    if (!AuthSession.instance.isSignedIn) return;
+    await _fetchAndRegisterToken();
   }
 
   Future<void> _showForeground(RemoteMessage message) async {

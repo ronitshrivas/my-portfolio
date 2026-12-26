@@ -470,6 +470,7 @@ class FeedNotification {
     this.relatedPostId,
     this.isRead = false,
     this.createdAt,
+    this.groupCount = 1,
   });
 
   final String id;
@@ -482,6 +483,9 @@ class FeedNotification {
   final String? relatedPostId;
   final bool isRead;
   final DateTime? createdAt;
+  /// Number of actors folded into this row when the backend grouped it
+  /// (1 = ungrouped). Used to render "and N others".
+  final int groupCount;
 
   factory FeedNotification.fromJson(Map<String, dynamic> json) {
     return FeedNotification(
@@ -498,6 +502,7 @@ class FeedNotification {
           json['created_at'] is String
               ? DateTime.tryParse(json['created_at'] as String)
               : null,
+      groupCount: (json['group_count'] as num?)?.toInt() ?? 1,
     );
   }
 }

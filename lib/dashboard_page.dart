@@ -16,6 +16,7 @@ import 'package:innovator/elearning/presentation/pages/elearning_page.dart';
 import 'login_page.dart';
 import 'notifications_page.dart';
 import 'widgets/reels_page.dart';
+import 'widgets/events_page.dart';
 import 'post_page.dart';
 import 'privacy_policy_page.dart';
 import 'settings_page.dart';
@@ -34,6 +35,8 @@ import 'services/push_service.dart';
 import 'package:innovator/ecommerce/presentation/pages/shop_page.dart';
 import 'widgets/animated_blob_background.dart';
 import 'widgets/glass_drawer.dart';
+import 'widgets/account_switcher_sheet.dart';
+import 'services/account_switch_service.dart';
 import 'widgets/liquid_nav_bar.dart';
 import 'widgets/news_feed_section.dart';
 
@@ -252,6 +255,48 @@ class _DashboardPageState extends ConsumerState<DashboardPage>
               ),
               child: SettingsPage(appVersion: '1.0.0', onLoggedOut: _logout),
             ),
+      ),
+    );
+  }
+
+  /// Opens the account-switcher sheet. Switching is handled inside the
+  /// sheet via AccountSwitchService; this only provides the add-account and
+  /// last-account-removed callbacks.
+  void _openAccountSwitcher() {
+    AccountSwitcherSheet.show(
+      context,
+      onAddAccount: _addAccount,
+      onSignedOut: _routeToLogin,
+    );
+  }
+
+  /// Pushes the login screen in add-account mode. On success the new account
+  /// is already active in AuthSession, so we reset the runtime to refetch
+  /// feed/profile/notifications and register push for it.
+  Future<void> _addAccount() async {
+    final added = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (_) => const LoginPage(addAccountMode: true),
+      ),
+    );
+    if (added == true && mounted) {
+      await AccountSwitchService.instance.refreshForActiveAccount(ref);
+      if (mounted) {
+        setState(() {});
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Account added')),
+        );
+      }
+    }
+  }
+
+  void _routeToLogin() {
+    if (!mounted) return;
+    Navigator.of(context).pushReplacement(
+      PageRouteBuilder(
+        transitionDuration: const Duration(milliseconds: 450),
+        pageBuilder: (_, animation, __) =>
+            FadeTransition(opacity: animation, child: const LoginPage()),
       ),
     );
   }
@@ -478,6 +523,7 @@ class _DashboardPageState extends ConsumerState<DashboardPage>
             ref.watch(currentUserProvider.select((u) => u?.isVerified)) ?? false,
         notificationBadge: ref.watch(notificationUnreadCountProvider),
         onLogout: _logout,
+        onSwitchAccount: _openAccountSwitcher,
         onProfile:
             () => setState(() {
               _showProfile = true;
@@ -493,6 +539,11 @@ class _DashboardPageState extends ConsumerState<DashboardPage>
         onReels: () {
           Navigator.of(context).push(
             MaterialPageRoute<void>(builder: (_) => const ReelsPage()),
+          );
+        },
+        onEvents: () {
+          Navigator.of(context).push(
+            MaterialPageRoute<void>(builder: (_) => const EventsPage()),
           );
         },
         onGetVerified: () {
